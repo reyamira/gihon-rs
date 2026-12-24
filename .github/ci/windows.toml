@@ -6,7 +6,12 @@ tracked = ["examples/mixed/native/src/main.rs"]
 outputs = ["native.exe"]
 toolchain = "rustc"
 tools = { rustc = ["rustc", "-vV"] }
-command = ["bash", "-ec", 'rustc --edition=2024 examples/mixed/native/src/main.rs -C debuginfo=0 -o "$GIHON_OUTPUT/native.exe"']
+command = ["bash", "-ec", '''
+    scratch=$(mktemp -d)
+    trap 'rm -rf "$scratch"' EXIT
+    rustc --edition=2024 examples/mixed/native/src/main.rs -o "$scratch/native.exe"
+    cp "$scratch/native.exe" "$(cygpath -u "$GIHON_OUTPUT")/native.exe"
+''']
 target = "x86_64-pc-windows-msvc"
 
 [products.check]

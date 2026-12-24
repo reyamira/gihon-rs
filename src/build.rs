@@ -81,7 +81,7 @@ pub struct BuildOptions<'a> {
     pub fail_fast: bool,
     /// After a producer failure, run other branches and return an error at the end.
     pub keep_going: bool,
-    /// Optional caller cancellation. The CLI binds it to SIGHUP, SIGINT and SIGTERM.
+    /// Optional caller cancellation. The CLI binds it to signals or Windows console events.
     pub cancellation: Option<&'a crate::Cancellation>,
     /// Strict recovery: every recorded product must still match.
     pub resume: Option<&'a str>,
@@ -173,10 +173,10 @@ impl Project {
             !(options.fail_fast && options.keep_going),
             "fail-fast and keep-going are mutually exclusive"
         );
-        // Without a cancellation owner, library producers should share the
-        // caller's foreground group and receive its terminal signals directly.
-        let local =
-            (options.fail_fast && options.cancellation.is_none()).then(crate::Cancellation::new);
+        // Windows always needs a Job Object to contain producer descendants.
+        // On Unix an ordinary library build shares the caller's foreground group.
+        let local = ((cfg!(windows) || options.fail_fast) && options.cancellation.is_none())
+            .then(crate::Cancellation::new);
         let cancellation = options.cancellation.or(local.as_ref());
         let cancelled = || cancellation.is_some_and(crate::Cancellation::is_cancelled);
         ensure!(!cancelled(), "build cancelled");

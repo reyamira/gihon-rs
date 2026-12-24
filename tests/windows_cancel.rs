@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
@@ -33,6 +34,35 @@ const DEADLINE: Duration = Duration::from_secs(60);
 /// connection to the test, which closes only when its process ends.
 #[test]
 fn helper() {
+    match env::args().next_back().as_deref() {
+        Some("leave-child") => {
+            let mut child = Command::new(env::current_exe().unwrap())
+                .args(helper_args("lock-file"))
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let ready = BufReader::new(child.stdout.take().unwrap())
+                .lines()
+                .any(|line| line.unwrap() == "locked");
+            assert!(ready);
+            fs::write(env::var_os("GIHON_OUTPUT").unwrap(), "done").unwrap();
+            // Deliberately leave the child to the library's job.
+            return;
+        }
+        Some("lock-file") => {
+            let _lock = File::options()
+                .write(true)
+                .create_new(true)
+                .share_mode(0)
+                .open("held")
+                .unwrap();
+            println!("\nlocked");
+            io::stdout().flush().unwrap();
+            thread::park_timeout(DEADLINE);
+            return;
+        }
+        _ => {}
+    }
     let Ok(port) = env::var(PORT) else { return };
     let mut test = TcpStream::connect((Ipv4Addr::LOCALHOST, port.parse().unwrap())).unwrap();
     match env::args().next_back().unwrap().as_str() {
@@ -108,6 +138,27 @@ fn assert_ended(producer: &mut BufReader<TcpStream>) {
             ) => {}
         other => panic!("the producer did not end: {other:?}"),
     }
+}
+
+#[test]
+fn default_library_build_releases_descendant_file_handles_before_returning() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = env::current_exe().unwrap();
+    let mut command = vec![exe.to_str().unwrap()];
+    command.extend(helper_args("leave-child"));
+    let path = dir.path().join("Gihon.toml");
+    fs::write(dir.path().join("source"), "input").unwrap();
+    fs::write(
+        &path,
+        format!(
+            "project = \"job\"\n[products.output]\ngenerated = [\"source\"]\n\
+         toolchain = \"helper\"\ntarget = \"native\"\ncommand = {}\n",
+            json!(command)
+        ),
+    )
+    .unwrap();
+    gihon::Project::open(path).unwrap().build(None).unwrap();
+    File::open(dir.path().join("held")).expect("a descendant still holds the file");
 }
 
 #[test]

@@ -198,12 +198,17 @@ impl Cancellation {
             // The leader may be gone while its descendants still shut down.
             job.wait_empty(since + grace);
         }
-        job.finish();
-        self.shared.lock().jobs.remove(&group);
+        let finished = job.finish();
+        let cancelled = {
+            let mut state = self.shared.lock();
+            state.jobs.remove(&group);
+            state.cancelled
+        };
         self.shared.released.notify_all();
 
         let status = exited?;
         ensure!(cancelled.is_none(), "cancelled");
+        finished.context("waiting for producer descendants")?;
         Ok(status)
     }
 }
@@ -282,11 +287,18 @@ impl Job {
     }
 
     /// Terminate what a producer whose leader has exited left running.
-    fn finish(&self) {
+    fn finish(&self) -> io::Result<()> {
         self.terminate();
         // Termination completes asynchronously. Wait, so that no leftover can
         // still write outputs or hold files of the scratch directory open.
         self.wait_empty(Instant::now() + TERMINATION);
+        if self.active()? != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "producer job still has active processes",
+            ));
+        }
+        Ok(())
     }
 
     /// Job notifications are not guaranteed to arrive, so the processes are
