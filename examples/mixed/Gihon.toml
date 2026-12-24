@@ -1,0 +1,23 @@
+project = "demo"
+
+[products.native]
+tracked = ["native/build.sh"]
+cargo = "native/Cargo.toml"
+toolchain = "rustc-stable"
+target = "host"
+command = ["sh", "native/build.sh"]
+
+[products.swift]
+tracked = ["swift/Package.swift", "swift/Sources", "swift/package.sh"]
+generated = ["swift/generated/Version.swift"]
+dependencies = ["native"]
+settings = { channel = "demo" }
+toolchain = "gnu-tar"
+target = "host"
+command = ["sh", "swift/package.sh"]
+
+[products.client]
+tracked = ["client"]
+toolchain = "gnu-tar"
+target = "host"
+command = ["sh", "client/package.sh"]
