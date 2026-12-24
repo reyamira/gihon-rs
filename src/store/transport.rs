@@ -98,6 +98,8 @@ impl Store {
             bytes.len() as u64 <= MAX_MANIFEST,
             "bundle manifest too large"
         );
+        #[cfg(windows)]
+        super::check_path(output)?;
         let parent = parent_of(output);
         let mut file = NamedTempFile::new_in(parent)?;
         file.write_all(MAGIC)?;

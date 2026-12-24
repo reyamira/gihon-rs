@@ -199,7 +199,7 @@ dependencies = [
 
 [[package]]
 name = "gihon"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -211,6 +211,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "toml",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

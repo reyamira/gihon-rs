@@ -1,9 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
+use std::fs::{self, File, Metadata};
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
+#[cfg(unix)]
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use sha2::{Digest, Sha256};
 use tempfile::{NamedTempFile, TempDir};
@@ -13,10 +14,17 @@ use crate::{Artifact, Manifest, digest, identity};
 mod maintenance;
 mod scratch;
 mod transport;
+#[cfg(unix)]
 mod trees;
+#[cfg(windows)]
+mod windows;
 
 pub use maintenance::Usage;
 pub use transport::Transfer;
+#[cfg(windows)]
+pub(crate) use windows::check_path;
+#[cfg(windows)]
+use windows::regular;
 
 /// A local content-addressed store. There is deliberately no mutable index
 /// mapping branches, jobs or the latest attempt to a trusted manifest.
@@ -56,10 +64,22 @@ pub(crate) fn validate_outputs(names: &[String]) -> Result<()> {
             seen.insert(name.to_ascii_lowercase()),
             "duplicate output name {name:?}"
         );
+        #[cfg(windows)]
+        ensure!(!windows::device_name(name), "unsafe output name {name:?}");
     }
     Ok(())
 }
 
+/// A directory itself, never a link or, on Windows, another reparse point.
+fn real_dir(metadata: &Metadata) -> bool {
+    #[cfg(windows)]
+    if windows::is_reparse(metadata) {
+        return false;
+    }
+    metadata.is_dir()
+}
+
+#[cfg(unix)]
 fn regular(path: &Path) -> Result<File> {
     ensure!(
         path.symlink_metadata()
@@ -93,10 +113,19 @@ pub(crate) fn parent_of(path: &Path) -> &Path {
 }
 
 /// Persist the entries of a directory, not only the files they name.
+#[cfg(unix)]
 pub(crate) fn sync_dir(path: &Path) -> Result<()> {
     File::open(path)
         .and_then(|dir| dir.sync_all())
         .with_context(|| format!("syncing directory {}", path.display()))
+}
+
+/// Windows cannot flush a directory. NTFS journals name changes, so a crash
+/// does not tear them, but it can lose the newest ones. File bytes are flushed
+/// before publication, and readers verify digests.
+#[cfg(windows)]
+pub(crate) fn sync_dir(_: &Path) -> Result<()> {
+    Ok(())
 }
 
 /// The caller syncs the directory once it has published everything.
@@ -120,8 +149,11 @@ fn publish_staged(file: tempfile::TempPath, path: &Path, expected: &str) -> Resu
 /// Rename a complete staging directory to the new path `output`.
 fn publish_dir(staging: TempDir, output: &Path) -> Result<()> {
     // A plain rename would replace an existing empty directory.
-    renameat_with(CWD, staging.path(), CWD, output, RenameFlags::NOREPLACE)
-        .with_context(|| format!("creating {}", output.display()))?;
+    #[cfg(unix)]
+    let renamed = renameat_with(CWD, staging.path(), CWD, output, RenameFlags::NOREPLACE);
+    #[cfg(windows)]
+    let renamed = windows::rename_noreplace(staging.path(), output);
+    renamed.with_context(|| format!("creating {}", output.display()))?;
     // Renamed away, so there is nothing left to clean up.
     let _ = staging.keep();
     Ok(())
@@ -134,8 +166,13 @@ impl Store {
 
     fn directory(&self, name: &str) -> Result<PathBuf> {
         let dir = self.root.join(name);
+        #[cfg(windows)]
+        windows::check_path(&dir)?;
         fs::create_dir_all(&dir)?;
-        ensure!(dir.symlink_metadata()?.is_dir(), "invalid store directory");
+        ensure!(
+            real_dir(&dir.symlink_metadata()?),
+            "invalid store directory"
+        );
         sync_dir(&self.root)?;
         sync_dir(parent_of(&self.root))?;
         Ok(dir)
@@ -175,9 +212,11 @@ impl Store {
             stage(path)?
         } else {
             ensure!(
-                path.symlink_metadata()
-                    .with_context(|| format!("inspecting {}", path.display()))?
-                    .is_dir(),
+                real_dir(
+                    &path
+                        .symlink_metadata()
+                        .with_context(|| format!("inspecting {}", path.display()))?
+                ),
                 "expected an output directory at {}",
                 path.display()
             );
@@ -290,6 +329,8 @@ impl Store {
     /// Create `output` as a new file or group directory. It appears complete
     /// and verified, or not at all, and never replaces an existing path.
     pub(crate) fn extract(&self, artifact: &Artifact, output: &Path) -> Result<()> {
+        #[cfg(windows)]
+        windows::check_path(output)?;
         let parent = parent_of(output);
         let creating = || format!("creating {}", output.display());
         if artifact.outputs.is_empty() {
@@ -354,6 +395,8 @@ impl Store {
             artifacts.insert(name.clone(), artifact);
         }
         let output = output.as_ref();
+        #[cfg(windows)]
+        windows::check_path(output)?;
         let parent = parent_of(output);
         let staging = tempfile::tempdir_in(parent)?;
         for (name, artifact) in &artifacts {

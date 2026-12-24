@@ -1,5 +1,7 @@
 //! Offline transfer of a WASM module and its host and npm consumers between stores.
 
+#![cfg(unix)]
+
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;

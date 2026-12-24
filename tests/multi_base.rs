@@ -1,5 +1,7 @@
 //! CLI contract for combining several trusted `--base` pins.
 
+#![cfg(unix)]
+
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};

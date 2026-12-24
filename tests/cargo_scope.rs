@@ -4,7 +4,9 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use gihon::{Action, Project, Reason};
+use gihon::Project;
+#[cfg(unix)]
+use gihon::{Action, Reason};
 use tempfile::TempDir;
 
 /// A package at the root of a mixed repository, with a module Cargo does not publish.
@@ -105,6 +107,7 @@ fn inputs(project: &Project) -> String {
     plan.products.remove("app").unwrap().fingerprint.inputs
 }
 
+#[cfg(unix)]
 #[test]
 fn narrowing_skips_unrelated_files_but_not_real_inputs() {
     let (dir, project) = fixture(NARROWED);

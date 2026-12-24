@@ -1,6 +1,8 @@
 //! CLI contract for what a coordinator learns from a failed or diagnosed build,
 //! and which private values it must never be told.
 
+#![cfg(unix)]
+
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;

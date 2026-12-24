@@ -2,6 +2,8 @@
 //! producer's process group, kill it after a grace period, keep earlier
 //! checkpoints and never report success.
 
+#![cfg(unix)]
+
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::Path;

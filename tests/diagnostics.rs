@@ -1,5 +1,7 @@
 //! CLI contract for `build --diagnostics`: measured, explanatory and identity-neutral.
 
+#![cfg(unix)]
+
 use std::fs;
 use std::path::Path;
 use std::process::Command;

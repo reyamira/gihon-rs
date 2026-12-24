@@ -1,5 +1,7 @@
 //! One pinned plan, several runners with their own stores, one verified fan-in.
 
+#![cfg(unix)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};

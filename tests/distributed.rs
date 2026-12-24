@@ -5,6 +5,8 @@
 //! Every machine is a separate checkout with its own store and only its own
 //! `PATH`. Bundle files are all that travels between stores.
 
+#![cfg(unix)]
+
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

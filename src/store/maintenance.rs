@@ -1,10 +1,11 @@
 //! Accounting and removal of objects that no manifest or checkpoint names.
 //!
 //! Builds, imports and receives publish objects before the manifest that names
-//! them, so they hold a shared `flock` on the store directory and accounting
-//! takes it exclusively. Only digest-named objects that verify and that no
-//! evidence references are removed, and anything surprising fails the whole
-//! operation before the first removal.
+//! them, so they hold a shared lock on the store and accounting takes it
+//! exclusively: a `flock` on the directory, or on Windows a lock file inside.
+//! Only digest-named objects that verify and that no evidence references are
+//! removed, and anything surprising fails the whole operation before the first
+//! removal.
 
 use std::collections::BTreeSet;
 use std::fs::{self, DirEntry, File, TryLockError};
@@ -15,7 +16,9 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 
 use super::transport::objects;
-use super::{Store, check_digest, regular, sync_dir, transfer};
+#[cfg(windows)]
+use super::windows;
+use super::{Store, check_digest, real_dir, regular, sync_dir, transfer};
 use crate::{Manifest, digest};
 
 /// What a store holds, before any removal.
@@ -40,7 +43,7 @@ fn list(dir: &Path) -> Result<Vec<DirEntry>> {
     match dir.symlink_metadata() {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
         metadata => ensure!(
-            metadata?.is_dir(),
+            real_dir(&metadata?),
             "unsafe store directory {}",
             dir.display()
         ),
@@ -98,16 +101,57 @@ impl Drop for StoreGuard {
     }
 }
 
+/// The handle that carries a writer's store lock.
+#[cfg(unix)]
+fn writer_lock(root: &Path) -> io::Result<File> {
+    File::open(root)
+}
+
+#[cfg(windows)]
+fn writer_lock(root: &Path) -> io::Result<File> {
+    windows::open_lock(root, true)
+}
+
+/// The handle that cleanup locks exclusively.
+#[cfg(unix)]
+fn cleanup_lock(root: &Path) -> Result<Option<File>> {
+    Ok(Some(File::open(root)?))
+}
+
+/// Never creates a lock file in a directory that holds anything but a store.
+/// Cleanup refuses to apply there, so only an unlocked report remains.
+#[cfg(windows)]
+fn cleanup_lock(root: &Path) -> Result<Option<File>> {
+    let only_store = list(root)?.iter().all(|entry| {
+        let name = entry.file_name();
+        [
+            "objects",
+            "manifests",
+            "checkpoints",
+            "trees",
+            windows::LOCK,
+        ]
+        .iter()
+        .any(|known| name == *known)
+    });
+    match windows::open_lock(root, only_store) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        lock => Ok(Some(lock?)),
+    }
+}
+
 impl Store {
     /// Hold the guard for the whole of a build, import or receive, so
     /// that cleanup cannot remove objects whose manifest is not yet published.
     /// Writers share the lock and wait for a running cleanup.
     pub(crate) fn writer_guard(&self) -> Result<StoreGuard> {
+        #[cfg(windows)]
+        windows::check_path(&self.root)?;
         fs::create_dir_all(&self.root)?;
-        let root = File::open(&self.root)?;
-        root.lock_shared()
+        let lock = writer_lock(&self.root)?;
+        lock.lock_shared()
             .with_context(|| format!("locking store {}", self.root.display()))?;
-        Ok(StoreGuard(root))
+        Ok(StoreGuard(lock))
     }
 
     /// The same report as a dry-run [`Store::cleanup`].
@@ -117,7 +161,8 @@ impl Store {
 
     /// Report, and with `apply` remove, the objects that nothing references.
     /// Manifests and checkpoints of all projects protect their objects and are
-    /// never removed. Without `apply` nothing in the store changes.
+    /// never removed. Without `apply` nothing in the store changes, except that
+    /// Windows may add the empty lock file.
     ///
     /// Fails without waiting while a writer or another cleanup holds the store,
     /// and on damaged evidence, missing or corrupt objects and unsafe entries.
@@ -138,23 +183,32 @@ impl Store {
         // A trailing slash would make the next check follow a symlinked root.
         let root: PathBuf = self.root.components().collect();
         ensure!(
-            root.symlink_metadata()
-                .with_context(|| format!("inspecting store {}", root.display()))?
-                .is_dir(),
+            real_dir(
+                &root
+                    .symlink_metadata()
+                    .with_context(|| format!("inspecting store {}", root.display()))?
+            ),
             "store root {} is not a real directory",
             root.display()
         );
-        let lock = File::open(&root)?;
-        match lock.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => bail!("store {} is busy", root.display()),
-            Err(TryLockError::Error(e)) => return Err(e.into()),
+        let lock = cleanup_lock(&root)?;
+        if let Some(lock) = &lock {
+            match lock.try_lock() {
+                Ok(()) => {}
+                Err(TryLockError::WouldBlock) => bail!("store {} is busy", root.display()),
+                Err(TryLockError::Error(e)) => return Err(e.into()),
+            }
         }
-        let _guard = StoreGuard(lock);
+        let _guard = lock.map(StoreGuard);
 
         let mut usage = Usage::default();
         for entry in list(&root)? {
             let name = entry.file_name();
+            #[cfg(windows)]
+            if name == windows::LOCK {
+                ensure!(entry.file_type()?.is_file(), "unsafe store lock");
+                continue;
+            }
             if name == "trees" {
                 ensure!(entry.file_type()?.is_dir(), "unsafe input tree directory");
                 continue;

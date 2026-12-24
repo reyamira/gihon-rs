@@ -2,6 +2,16 @@
 
 Gihon is a Rust library and CLI for planning, building and recovering mixed-language products. Each product declares its inputs, dependencies and local command in `Gihon.toml`.
 
+## Platforms
+
+Linux (glibc or musl) and macOS support isolated and non-isolated products. On Alpine, install `bash`, `git`, `coreutils`, `tar`, `zip`, Info-ZIP `unzip` and `build-base` for the mixed example and transport checks. On macOS, put GNU tar and coreutils before the system tools for those checks.
+
+Windows supports native non-isolated producers and verification, including `schedule`, `run`, checkpoint recovery, `export` and `receive`. Run scripts through an explicit interpreter, for example `command = ["bash", "scripts/check.sh"]`. Put Git Bash before WSL on `PATH`. Initialize the compiler environment before starting Gihon. Windows uses Job Objects for cancellation. Background processes cannot outlive their producer.
+
+Use a separate local store on each system. Transfer bundles, not store directories. Windows uses a lock file in the store root, even for `usage`. It flushes file data but cannot flush directory entries. After a power loss, the latest names can be missing.
+
+For a Linux coordinator and a Windows worker, set `core.autocrlf=false` **before checkout** on Windows. Keep the file bytes identical. Windows takes executable bits from the Git index. Untracked generated inputs must be non-executable on Linux. Schedule the Windows product and its dependencies with `--product`; do not include unrelated isolated work. Give native dependencies the same runner requirements. Transfer the plan and its independent pin to Windows. Return the exported bundle and its independent digest for `receive` and `fan-in` on Linux.
+
 ## Quickstart on Linux
 
 Use current stable Rust with Cargo, Git, GNU tar and `jq`. Run these commands in Bash from the repository root or the unpacked crate directory.
@@ -43,7 +53,7 @@ Use `gihon --config build/Gihon.toml --input-root checkout build` to keep declar
 
 Set `isolated = true` on a product to start its producer in a private copy of its declared files. Gihon keeps a stable path under the store for each input root, project and product. It preserves unchanged file timestamps and removes undeclared files from that copy before the next run. Concurrent builds take turns using the same copy. Keep compiler caches outside it. Do not put user files in `trees/`. Store cleanup does not remove these copies.
 
-Isolation requires Linux `openat2` support. It changes the product key. It is **not a sandbox**. Commands can still access the host. Input discovery uses the original input root.
+Isolation requires Linux `openat2` support or macOS. It changes the product key. It is **not a sandbox**. Commands can still access the host. Input discovery uses the original input root.
 
 For paths that must exist but have no source content, set `empty_files = ["unused/src/lib.rs"]` on an isolated product. Gihon creates empty, non-executable files only inside the owned tree. It does not read these paths from the checkout. Use distinct relative paths that do not overlap declared inputs or each other. The sorted names affect the command key, not the source inventory.
 
@@ -108,7 +118,7 @@ With `build` or `run`, set `priority = 10` in a product declaration to run it be
 
 On failure, Gihon stops admitting new work and normally waits for active producers. Add `--keep-going` to finish independent branches instead. Failed products block their consumers. The command still fails. Checkpoint errors stop admission.
 
-Alternatively, use `--fail-fast` to cancel active producer groups. SIGHUP, SIGINT and SIGTERM also request cancellation. Gihon sends SIGTERM and allows up to 15 seconds before SIGKILL. Keep producer descendants in their process group. Detached services are outside this boundary. Completed checkpoints remain available. Library callers can supply a `Cancellation` through `BuildOptions` without installing signal handlers.
+Alternatively, use `--fail-fast` to cancel active producers. On Unix, SIGHUP, SIGINT and SIGTERM also request cancellation. Gihon sends SIGTERM and allows up to 15 seconds before SIGKILL. Keep producer descendants in their process group. Detached services are outside this boundary. Completed checkpoints remain available. Library callers can supply a `Cancellation` through `BuildOptions` without installing signal handlers.
 
 `run --resume PIN` strictly checks a trusted partial checkpoint instead of a base. To move completed work, use `export --checkpoint PIN` and `receive --checkpoint SUBSET_PIN` in place of `--manifest`. A checkpoint can retain earlier successes from a failed attempt. It does not grant a pass to a missing, interrupted or failed check. Require the full expected closure before making a release decision.
 

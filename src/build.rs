@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Instant;
 use std::{sync::mpsc, thread};
 
@@ -415,22 +415,32 @@ impl Project {
         cancellation: Option<&crate::Cancellation>,
     ) -> Result<(Artifact, Option<u64>)> {
         let product = &self.products[name];
+        #[cfg(unix)]
         let tree = inputs
             .map(|files| {
                 self.store
                     .input_tree(&self.root, &self.name, name, files, &product.empty_files)
             })
             .transpose()?;
+        #[cfg(unix)]
         let cwd = tree
             .as_ref()
             .map_or(self.root.as_path(), |tree| tree.path());
+        #[cfg(windows)]
+        let cwd = {
+            ensure!(
+                inputs.is_none() && !product.isolated,
+                "isolated product {name} cannot run on Windows"
+            );
+            self.root.as_path()
+        };
         let scratch = tempfile::tempdir()?;
-        let dir = scratch.path().canonicalize()?;
+        let dir = inventory::canonicalize(scratch.path())?;
         let output = dir.join("output");
         if !product.outputs.is_empty() {
             std::fs::create_dir(&output)?;
         }
-        let mut command = Command::new(&product.command[0]);
+        let mut command = crate::tools::producer_command(cwd, &product.command[0])?;
         crate::tools::configure(&mut command, product);
         crate::evidence::configure(
             &mut command,

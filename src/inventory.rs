@@ -45,7 +45,7 @@ pub struct Input {
     pub executable: bool,
 }
 
-/// Returns the product's inputs sorted by path. `root` must be canonical.
+/// Returns the product's inputs sorted by path. `root` must come from [`canonicalize`].
 pub(crate) fn collect(
     root: &Path,
     product: &crate::Product,
@@ -57,7 +57,13 @@ pub(crate) fn collect(
         scanned: BTreeSet::new(),
         narrowed: None,
         omitted,
+        #[cfg(not(unix))]
+        executables: BTreeSet::new(),
     };
+    #[cfg(not(unix))]
+    {
+        inventory.executables = inventory.index_executables()?;
+    }
     // Insertion order is `Source` precedence: the first reason for a path wins.
     for path in &product.generated {
         inventory.add(path, Source::Generated)?;
@@ -114,6 +120,9 @@ struct Inventory<'a> {
     /// Git pathspecs whose whole contents must be accounted for.
     scanned: BTreeSet<String>,
     narrowed: Option<Boundary>,
+    /// Files the Git index marks executable.
+    #[cfg(not(unix))]
+    executables: BTreeSet<String>,
 }
 
 /// Membership of a root package narrowed by `cargo_inputs`.
@@ -140,8 +149,7 @@ impl Inventory<'_> {
         }
         check_relative(path)?;
         let full = self.root.join(path);
-        let resolved =
-            fs::canonicalize(&full).with_context(|| format!("missing input {path:?}"))?;
+        let resolved = canonicalize(&full).with_context(|| format!("missing input {path:?}"))?;
         // The root is canonical and the path has no `..`, so any difference is a symlink.
         ensure!(resolved == full, "input {path:?} goes through a symlink");
         let metadata = fs::metadata(&full)?;
@@ -159,7 +167,7 @@ impl Inventory<'_> {
                 #[cfg(unix)]
                 executable: metadata.permissions().mode() & 0o111 != 0,
                 #[cfg(not(unix))]
-                executable: false,
+                executable: self.executables.contains(path),
             },
         );
         Ok(())
@@ -242,6 +250,22 @@ impl Inventory<'_> {
             .env_remove("GIT_DIR")
             .env_remove("GIT_WORK_TREE"))?;
         String::from_utf8(output).context("Git reported a non-UTF-8 path")
+    }
+
+    /// Windows has no executable bit, so take the one a Linux checkout gets from
+    /// the index. Files outside the index are not executable.
+    #[cfg(not(unix))]
+    fn index_executables(&self) -> Result<BTreeSet<String>> {
+        // A project with only generated inputs needs no repository.
+        if !self.root.ancestors().any(|dir| dir.join(".git").exists()) {
+            return Ok(BTreeSet::new());
+        }
+        Ok(self
+            .git_ls_files(&["--stage"], [])?
+            .split_terminator('\0')
+            .filter_map(|record| record.strip_prefix("100755 ")?.split_once('\t'))
+            .map(|(_, file)| file.to_owned())
+            .collect())
     }
 
     /// Adds the manifest's local package closure, lockfile and Cargo settings.
@@ -373,6 +397,9 @@ impl Inventory<'_> {
             if relocated.iter().any(|name| name == file) && !package_dir.join(file).try_exists()? {
                 continue;
             }
+            // Cargo lists native separators.
+            #[cfg(windows)]
+            let file = &file.replace('\\', "/");
             let file = join(&dir, file);
             if boundary.as_ref().is_some_and(|b| !b.contains(&file)) {
                 if let Some(omitted) = &mut self.omitted {
@@ -519,25 +546,47 @@ fn local_packages(metadata: &Metadata) -> impl Iterator<Item = &Package> {
 
 /// Rejects anything but a plain relative path: no absolute, `.`, `..`, empty or `.git` parts.
 pub(crate) fn check_relative(path: &str) -> Result<()> {
+    #[cfg(windows)]
+    crate::store::check_path(Path::new(path))?;
     ensure!(
         !path.contains(['\\', '\0'])
+            // On Windows, `C:x` is drive-relative and `file:x` is a data stream.
+            && !(cfg!(windows) && path.contains(':'))
             && !Path::new(path).is_absolute()
-            && path
-                .split('/')
-                .all(|part| !matches!(part, "" | "." | ".." | ".git")),
+            && path.split('/').all(|part| {
+                !matches!(part, "" | "." | ".." | ".git")
+                    && !(cfg!(windows) && part.eq_ignore_ascii_case(".git"))
+            }),
         "unsafe input path {path:?}"
     );
     Ok(())
 }
 
+/// `fs::canonicalize` without the Windows `\\?\` disk prefix, which Git, Cargo
+/// and MSYS tools do not accept. Roots passed to `collect` must come from here.
+pub(crate) fn canonicalize(path: impl AsRef<Path>) -> std::io::Result<PathBuf> {
+    let path = fs::canonicalize(path)?;
+    #[cfg(windows)]
+    if let Some(plain) = path.to_str().and_then(|path| path.strip_prefix(r"\\?\"))
+        && plain.as_bytes().get(1) == Some(&b':')
+    {
+        return Ok(plain.into());
+    }
+    Ok(path)
+}
+
+/// The root-relative, `/`-separated form of an absolute path.
 fn relative(root: &Path, path: &Path) -> Result<String> {
     let relative = path
         .strip_prefix(root)
-        .with_context(|| format!("Cargo input {} is outside the project root", path.display()))?;
-    Ok(relative
+        .with_context(|| format!("Cargo input {} is outside the project root", path.display()))?
         .to_str()
-        .context("Cargo input path is not UTF-8")?
-        .to_owned())
+        .context("Cargo input path is not UTF-8")?;
+    Ok(if cfg!(windows) {
+        relative.replace('\\', "/")
+    } else {
+        relative.to_owned()
+    })
 }
 
 fn join(dir: &str, file: &str) -> String {

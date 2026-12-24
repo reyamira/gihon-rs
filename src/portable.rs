@@ -64,6 +64,8 @@ impl ExecutionPlan {
     /// Create a new plan file, never replacing one, and return its pin.
     pub fn save(&self, path: &Path) -> Result<String> {
         let bytes = serde_json::to_vec(self)?;
+        #[cfg(windows)]
+        crate::store::check_path(path)?;
         let parent = parent_of(path);
         let mut file = NamedTempFile::new_in(parent)?;
         file.write_all(&bytes)?;

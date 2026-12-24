@@ -1,6 +1,8 @@
 //! `empty_files`: zero-length files that an isolated product's input tree holds in
 //! addition to its real inputs, without reading anything from the sources.
 
+#![cfg(unix)]
+
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
