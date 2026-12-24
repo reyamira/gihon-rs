@@ -458,3 +458,143 @@ fn verified_runner_results_fan_in_and_package_for_one_commit() {
         &fan_in_args("../stale.json", &pin, &[&from_linux, &from_macos], &both),
     );
 }
+
+impl Machine {
+    /// Digest-named records in this store, by kind.
+    fn records(&self) -> Vec<PathBuf> {
+        let mut records: Vec<_> = ["objects", "manifests", "checkpoints"]
+            .into_iter()
+            .filter_map(|kind| fs::read_dir(self.checkout.join(".gihon").join(kind)).ok())
+            .flatten()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        records.sort();
+        records
+    }
+
+    /// A successful preflight reports a plan and starts and records nothing.
+    fn preflight(&self, args: &[&str]) -> Value {
+        let before = (self.calls(), self.records());
+        let args = [args, &["--preflight"]].concat();
+        let plan = self.ok(COMMIT, &args);
+        assert_eq!((self.calls(), self.records()), before, "{args:?}");
+        plan
+    }
+
+    /// A failing preflight also starts and records nothing.
+    fn preflight_rejects(&self, args: &[&str], reason: &str) {
+        let before = self.records();
+        let error = self.rejects(COMMIT, &[args, &["--preflight"]].concat());
+        assert!(error.contains(reason), "{args:?}: {error}");
+        assert_eq!(self.records(), before, "{args:?}");
+    }
+}
+
+#[test]
+fn preflight_checks_the_assignment_and_local_tools_without_producing() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let coordinator = Machine::new(root, "coordinator", None);
+    let linux = Machine::new(root, "linux", Some("linux"));
+    let plan = "../plan.json";
+    let pin = coordinator.schedule(COMMIT, plan);
+    let args = run_args(plan, &pin, "linux-x86_64", "check_linux");
+
+    let preflight = linux.preflight(&args);
+    assert_eq!(preflight["order"], json!(["lib_linux", "check_linux"]));
+    for product in ["lib_linux", "check_linux"] {
+        assert_eq!(preflight["products"][product]["action"], "build");
+    }
+    assert!(linux.records().is_empty());
+
+    // The capability is only an assertion: the tool itself must be here.
+    coordinator.preflight_rejects(&args, "tool cc");
+
+    let wrong_pin = "0".repeat(64);
+    linux.preflight_rejects(
+        &run_args(plan, &wrong_pin, "linux-x86_64", "check_linux"),
+        "execution plan digest mismatch",
+    );
+    linux.preflight_rejects(
+        &run_args(plan, &pin, "linux-x86_64", "lib_macos"),
+        "missing runner capability macos-aarch64",
+    );
+    linux.preflight_rejects(
+        &run_args(plan, &pin, "linux-x86_64", "absent"),
+        "unknown product absent",
+    );
+    linux.preflight_rejects(
+        &run_args(plan, &pin, "linux x86", "check_linux"),
+        "invalid runner capability",
+    );
+    linux.preflight_rejects(
+        &[&args[..], &["--jobs", "0"]].concat(),
+        "jobs must be positive",
+    );
+    linux.preflight_rejects(
+        &[&args[..], &["--checkpoint-log", "../preflight.log"]].concat(),
+        "cannot be used with",
+    );
+    assert!(!root.join("preflight.log").exists());
+
+    fs::write(linux.checkout.join("lib.c"), "answer 43\n").unwrap();
+    linux.preflight_rejects(&args, "inputs of lib_linux differ");
+}
+
+#[test]
+fn preflight_reuses_pinned_results_and_resumes_strictly() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let release = Machine::new(root, "release", None);
+    let linux = Machine::new(root, "linux", Some("linux"));
+    let plan = "../plan.json";
+    let pin = release.schedule(COMMIT, plan);
+    let args = run_args(plan, &pin, "linux-x86_64", "check_linux");
+    let mut logged = args.clone();
+    logged.extend(["--checkpoint-log", "../linux.log"]);
+    let built = linux.ok(COMMIT, &logged);
+    let manifest = string(&built["digest"]);
+    let checkpoints: Vec<String> = fs::read_to_string(root.join("linux.log"))
+        .unwrap()
+        .lines()
+        .map(|line| string(&serde_json::from_str::<Value>(line).unwrap()["digest"]))
+        .collect();
+
+    // A foreign result is reused from its pin, though its compiler is absent.
+    let received = linux.send(&release, &manifest, "check_linux");
+    let foreign = run_args(plan, &pin, "release", "check_linux");
+    release.preflight_rejects(&foreign, "missing runner capability linux-x86_64");
+    let mut pinned = foreign.clone();
+    pinned.extend(["--base", &received]);
+    let preflight = release.preflight(&pinned);
+    for product in ["lib_linux", "check_linux"] {
+        let decision = &preflight["products"][product];
+        assert_eq!(decision["action"], "reuse");
+        assert_eq!(decision["reasons"], json!(["pinned_prerequisite"]));
+    }
+    fs::remove_dir_all(release.checkout.join(".gihon/objects")).unwrap();
+    release.preflight_rejects(&pinned, "missing prerequisite bytes");
+
+    let mut resume = args.clone();
+    resume.extend(["--resume", &checkpoints[0]]);
+    let preflight = linux.preflight(&resume);
+    assert_eq!(preflight["products"]["lib_linux"]["action"], "reuse");
+    assert_eq!(preflight["products"]["check_linux"]["action"], "build");
+
+    let mut narrowed = run_args(plan, &pin, "linux-x86_64", "lib_linux");
+    narrowed.extend(["--resume", &checkpoints[1]]);
+    linux.preflight_rejects(&narrowed, "unselected checkpoint product check_linux");
+
+    // A different local compiler is noticed by probing it.
+    let compiler = root.join("linux-bin/gihon-test-linux-cc");
+    let script = fs::read_to_string(&compiler).unwrap();
+    fs::write(&compiler, script.replace("cc 1.0", "cc 2.0")).unwrap();
+    let mut based = args.clone();
+    based.extend(["--base", &manifest]);
+    let preflight = linux.preflight(&based);
+    assert_eq!(
+        preflight["products"]["lib_linux"]["reasons"],
+        json!(["toolchain_changed"])
+    );
+    linux.preflight_rejects(&resume, "stale or unavailable checkpoint product");
+}

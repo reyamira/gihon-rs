@@ -100,6 +100,12 @@ impl Default for BuildOptions<'_> {
     }
 }
 
+struct Prepared {
+    plan: crate::Plan,
+    previous: Option<Manifest>,
+    trees: BTreeMap<String, Vec<crate::Input>>,
+}
+
 impl Project {
     /// Run trusted local producers. With no trusted base, build from scratch.
     pub fn build(&self, base: Option<&str>) -> Result<Build> {
@@ -161,25 +167,49 @@ impl Project {
         Ok(DiagnosedBuild { build, diagnostics })
     }
 
-    fn execute(
+    pub(crate) fn preflight_assignment(
         &self,
-        options: BuildOptions<'_>,
-        mut on_checkpoint: impl FnMut(&Checkpoint) -> Result<()>,
+        options: &BuildOptions<'_>,
+        runner: &crate::runner::Assignment<'_>,
+    ) -> Result<crate::Plan> {
+        self.validate_attempt(options, Some(runner))?;
+        let prepared = self.prepare_attempt(options, Some(runner))?;
+        // Fingerprinting already prepared trees for products with probes.
+        // Only local builds without probes still need an isolation check.
+        #[cfg(unix)]
+        for (name, files) in prepared.trees {
+            let product = &self.products[&name];
+            if product.tools.is_empty() {
+                self.store
+                    .input_tree(&self.root, &self.name, &name, &files, &product.empty_files)
+                    .with_context(|| format!("preparing isolated inputs for {name}"))?;
+            }
+        }
+        ensure!(
+            !options
+                .cancellation
+                .is_some_and(crate::Cancellation::is_cancelled),
+            "build cancelled"
+        );
+        Ok(prepared.plan)
+    }
+
+    fn validate_attempt(
+        &self,
+        options: &BuildOptions<'_>,
         runner: Option<&crate::runner::Assignment<'_>>,
-        measured: Option<(&mut Diagnostics, Instant)>,
-    ) -> Result<Build> {
+    ) -> Result<()> {
         ensure!(options.jobs > 0, "jobs must be positive");
         ensure!(
             !(options.fail_fast && options.keep_going),
             "fail-fast and keep-going are mutually exclusive"
         );
-        // Windows always needs a Job Object to contain producer descendants.
-        // On Unix an ordinary library build shares the caller's foreground group.
-        let local = ((cfg!(windows) || options.fail_fast) && options.cancellation.is_none())
-            .then(crate::Cancellation::new);
-        let cancellation = options.cancellation.or(local.as_ref());
-        let cancelled = || cancellation.is_some_and(crate::Cancellation::is_cancelled);
-        ensure!(!cancelled(), "build cancelled");
+        ensure!(
+            !options
+                .cancellation
+                .is_some_and(crate::Cancellation::is_cancelled),
+            "build cancelled"
+        );
         if runner.is_none() {
             for (name, product) in &self.products {
                 ensure!(
@@ -188,7 +218,14 @@ impl Project {
                 );
             }
         }
-        let _guard = self.store.writer_guard()?;
+        Ok(())
+    }
+
+    fn prepare_attempt(
+        &self,
+        options: &BuildOptions<'_>,
+        runner: Option<&crate::runner::Assignment<'_>>,
+    ) -> Result<Prepared> {
         let bases = if let Some(pin) = options.resume {
             ensure!(
                 options.bases.is_empty(),
@@ -207,7 +244,7 @@ impl Project {
         };
         let resume_count = options.resume.map(|_| bases[0].artifacts.len());
         let mut trees = BTreeMap::new();
-        let (mut plan, mut previous) = self
+        let (plan, previous) = self
             .compare_on(bases, runner, |name, files| {
                 if self.products[name].isolated {
                     trees.insert(name.to_owned(), files);
@@ -225,6 +262,33 @@ impl Project {
                 "stale or unavailable checkpoint product"
             );
         }
+        Ok(Prepared {
+            plan,
+            previous,
+            trees,
+        })
+    }
+
+    fn execute(
+        &self,
+        options: BuildOptions<'_>,
+        mut on_checkpoint: impl FnMut(&Checkpoint) -> Result<()>,
+        runner: Option<&crate::runner::Assignment<'_>>,
+        measured: Option<(&mut Diagnostics, Instant)>,
+    ) -> Result<Build> {
+        self.validate_attempt(&options, runner)?;
+        // Windows always needs a Job Object to contain producer descendants.
+        // On Unix an ordinary library build shares the caller's foreground group.
+        let local = ((cfg!(windows) || options.fail_fast) && options.cancellation.is_none())
+            .then(crate::Cancellation::new);
+        let cancellation = options.cancellation.or(local.as_ref());
+        let cancelled = || cancellation.is_some_and(crate::Cancellation::is_cancelled);
+        let _guard = self.store.writer_guard()?;
+        let Prepared {
+            mut plan,
+            mut previous,
+            mut trees,
+        } = self.prepare_attempt(&options, runner)?;
         let mut artifacts = BTreeMap::new();
         let mut built = Vec::new();
         let mut reports = measured.map(|(diagnostics, start)| {

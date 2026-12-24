@@ -114,6 +114,24 @@ fn assert_blank(path: &Path) {
 }
 
 #[test]
+fn preflight_checks_isolation_without_a_tool_probe_or_producer() {
+    let fixture = Fixture::new();
+    fixture.declare(&["data"], &["blank"]);
+    let project = fixture.open().unwrap();
+    let plan = project.execution_plan().unwrap();
+    let check = || project.preflight(&plan, &[], &[], Default::default());
+    let trees = fixture.path("project/.gihon/trees");
+    fs::create_dir_all(trees.parent().unwrap()).unwrap();
+    fs::write(&trees, "not a directory").unwrap();
+    assert!(format!("{:#}", check().unwrap_err()).contains("preparing isolated inputs for a"));
+    fs::remove_file(&trees).unwrap();
+    assert_eq!(check().unwrap().products["a"].action, gihon::Action::Build);
+    let slot = fs::read_dir(trees).unwrap().next().unwrap().unwrap().path();
+    assert_blank(&slot.join("inputs/blank"));
+    assert!(!fixture.path("log/pwd").exists());
+}
+
+#[test]
 fn producer_gets_zero_length_files_that_are_not_source_inputs() {
     let fixture = Fixture::new();
     // None of these, nor their parents, exist in the sources, except `dir`.

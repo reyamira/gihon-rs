@@ -85,6 +85,17 @@ struct Execution {
 }
 
 impl Execution {
+    fn options<'a>(&'a self, cancellation: &'a gihon::Cancellation) -> BuildOptions<'a> {
+        BuildOptions {
+            jobs: self.jobs,
+            bases: &self.base,
+            fail_fast: self.fail_fast,
+            keep_going: self.keep_going,
+            cancellation: Some(cancellation),
+            resume: self.resume.as_deref(),
+        }
+    }
+
     fn execute(
         self,
         project: Project,
@@ -92,18 +103,12 @@ impl Execution {
         runner: Option<(ExecutionPlan, Vec<String>)>,
     ) -> Result<()> {
         let cancellation = gihon::Cancellation::for_signals()?;
+        let options = self.options(&cancellation);
         let mut log = self
             .checkpoint_log
+            .as_ref()
             .map(std::fs::File::create_new)
             .transpose()?;
-        let options = BuildOptions {
-            jobs: self.jobs,
-            bases: &self.base,
-            fail_fast: self.fail_fast,
-            keep_going: self.keep_going,
-            cancellation: Some(&cancellation),
-            resume: self.resume.as_deref(),
-        };
         let record = |event: &gihon::Checkpoint| -> Result<()> {
             if let Some(file) = &mut log {
                 serde_json::to_writer(&mut *file, event)?;
@@ -193,6 +198,9 @@ enum Operation {
     },
     /// Execute a pinned plan on this runner with measured decisions.
     Run {
+        /// Check assignment, inputs, probes and isolation without running producers.
+        #[arg(long, conflicts_with = "checkpoint_log")]
+        preflight: bool,
         #[command(flatten)]
         plan: PinnedPlan,
         #[arg(long = "capability")]
@@ -362,10 +370,25 @@ fn main() -> Result<()> {
             )
         }
         Operation::Run {
+            preflight,
             plan,
             capabilities,
             execution,
-        } => execution.execute(checkout(&[])?, true, Some((plan.load()?, capabilities))),
+        } => {
+            let project = checkout(&[])?;
+            let plan = plan.load()?;
+            if preflight {
+                let cancellation = gihon::Cancellation::for_signals()?;
+                print_json(project.preflight(
+                    &plan,
+                    &execution.products,
+                    &capabilities,
+                    execution.options(&cancellation),
+                )?)
+            } else {
+                execution.execute(project, true, Some((plan, capabilities)))
+            }
+        }
         Operation::FanIn {
             plan,
             manifests,
