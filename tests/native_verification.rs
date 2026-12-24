@@ -226,6 +226,13 @@ fn scheduled_verification_transfers_and_is_reused() {
     runner.rejects(&run_args(&plan, &[]), "missing runner capability gpu");
     assert_eq!(runner.take_calls(), [""; 0]);
 
+    let ready = runner.ok(&run_args(&plan, &["--preflight", "--capability", "gpu"]));
+    assert_eq!(ready["products"]["check"]["action"], "build");
+    assert!(ready.get("manifest").is_none());
+    assert!(runner.take_calls().is_empty());
+    assert!(!runner.path(".gihon").join("checkpoints").exists());
+    assert!(!runner.path(".gihon").join("manifests").exists());
+
     let done = runner.ok(&run_args(&plan, &["--capability", "gpu"]));
     assert_eq!(done["built"], json!(["lib", "check"]));
     assert_eq!(runner.take_calls(), ["lib", "check"]);
@@ -347,6 +354,9 @@ fn isolated_local_execution_is_rejected() {
     let declared = config().replace("requires = [\"gpu\"]\n", "");
     let isolated = declared.replace("[products.lib]\n", "[products.lib]\nisolated = true\n");
     fs::write(machine.path("Gihon.toml"), isolated).unwrap();
+    let pin = schedule(&machine, &[]);
+    machine.rejects(&run_args(&pin, &["--preflight"]), "isolat");
+    machine.rejects(&run_args(&pin, &[]), "isolat");
     machine.rejects(&["build"], "isolat");
     assert_eq!(machine.take_calls(), [""; 0]);
     assert!(!machine.path(".gihon").join("manifests").exists());
