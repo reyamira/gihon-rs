@@ -28,6 +28,29 @@ impl Project {
         on_checkpoint: impl FnMut(&Checkpoint) -> Result<()>,
     ) -> Result<DiagnosedBuild> {
         let started = std::time::Instant::now();
+        let (selected, assignment) = self.assign(plan, products, capabilities)?;
+        selected.diagnosed(options, on_checkpoint, Some(&assignment), started)
+    }
+
+    /// Plan the same assignment as [`Project::run`] without dispatching producers
+    /// or publishing evidence. Declared probes run and isolated trees may change.
+    pub fn preflight(
+        &self,
+        plan: &ExecutionPlan,
+        products: &[String],
+        capabilities: &[String],
+        options: BuildOptions<'_>,
+    ) -> Result<crate::Plan> {
+        let (selected, assignment) = self.assign(plan, products, capabilities)?;
+        selected.preflight_assignment(&options, &assignment)
+    }
+
+    fn assign<'a>(
+        &self,
+        plan: &'a ExecutionPlan,
+        products: &[String],
+        capabilities: &'a [String],
+    ) -> Result<(Self, Assignment<'a>)> {
         self.validate_execution_plan(plan)
             .context("validating execution plan before production")?;
         let scheduled = self.selected(&plan.order)?;
@@ -45,7 +68,7 @@ impl Project {
             plan,
             capabilities: labels,
         };
-        selected.diagnosed(options, on_checkpoint, Some(&assignment), started)
+        Ok((selected, assignment))
     }
 
     /// The planned products that a runner could take from these trusted
