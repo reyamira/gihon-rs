@@ -1,5 +1,7 @@
 //! CLI contract for trusted checks and commit-bound packages.
 
+#![cfg(unix)]
+
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};

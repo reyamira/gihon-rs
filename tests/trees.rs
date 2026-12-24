@@ -1,6 +1,8 @@
 //! CLI contract for `isolated = true`: each product's producer runs in its own
 //! store-owned directory that holds exactly its declared inputs.
 
+#![cfg(unix)]
+
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::{PermissionsExt, symlink};

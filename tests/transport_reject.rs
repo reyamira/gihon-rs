@@ -1,6 +1,8 @@
 //! A transfer either matches the caller's pin and selection exactly, or it
 //! publishes no manifest and no output. It reveals only the selected closure.
 
+#![cfg(unix)]
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::ops::Range;

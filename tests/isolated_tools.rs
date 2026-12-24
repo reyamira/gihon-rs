@@ -1,6 +1,8 @@
 //! Tool probes of `isolated = true` products, through the CLI: planning and production run
 //! them in the product's tree, so the identity is that of what its producer really sees.
 
+#![cfg(unix)]
+
 use std::fs::{self, OpenOptions};
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;

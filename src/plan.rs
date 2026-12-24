@@ -120,6 +120,15 @@ impl Fingerprint {
         };
         // A probe can read a version file in this directory or any ancestor.
         // Only these probes need a locked tree when deciding whether to reuse.
+        #[cfg(windows)]
+        let (toolchain, settings) = {
+            ensure!(
+                !product.isolated,
+                "isolated product {name} cannot run on Windows"
+            );
+            crate::tools::discover(&project.root, product)?
+        };
+        #[cfg(unix)]
         let (toolchain, settings) = if product.isolated && !product.tools.is_empty() {
             let tree = project.store.input_tree(
                 &project.root,

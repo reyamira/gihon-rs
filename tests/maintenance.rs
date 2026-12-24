@@ -1,5 +1,7 @@
 //! Cleanup must never remove anything a manifest or checkpoint still needs.
 
+#![cfg(unix)]
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::symlink;

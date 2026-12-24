@@ -2,6 +2,8 @@
 //! producer's process group, kill it after a grace period, keep earlier
 //! checkpoints and never report success.
 
+#![cfg(unix)]
+
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::Path;
@@ -58,11 +60,11 @@ wait
 const GRANDCHILD: &str = r#"
 if [ -e stubborn ]; then
     trap '' TERM
-    cat <&8 > /dev/null &
+    cat <&8 > gate/ready &
     trap 'echo term > gate/ready' TERM
 else
     trap 'echo term > gate/ready; read -r _ <&7; echo grandchild >> cleaned; exit 0' TERM
-    cat <&8 > /dev/null &
+    cat <&8 > gate/ready &
 fi
 echo hold > gate/ready
 wait
@@ -171,7 +173,7 @@ impl Attempt {
         let ready = held_fifo(&gate.join("ready"));
         let fail = held_fifo(&gate.join("fail"));
         let release = held_fifo(&gate.join("release"));
-        let block = held_fifo(&gate.join("block"));
+        let mut block = held_fifo(&gate.join("block"));
         let alive = gate.join("alive");
         mkfifo(&alive);
 
@@ -209,6 +211,9 @@ impl Attempt {
             let _ = sender.send(Event::Exit(child.wait().unwrap()));
         });
 
+        // Do not signal a shell between fork and exec. Wait for the leaf
+        // to acknowledge readiness with its final signal disposition.
+        writeln!(block, "leaf").unwrap();
         let attempt = Self {
             dir,
             tree,
@@ -219,9 +224,9 @@ impl Attempt {
             release,
             _block: block,
         };
-        let mut running = [attempt.said(), attempt.said()];
+        let mut running = [attempt.said(), attempt.said(), attempt.said()];
         running.sort();
-        assert_eq!(running, ["boom", "hold"]);
+        assert_eq!(running, ["boom", "hold", "leaf"]);
         attempt
     }
 

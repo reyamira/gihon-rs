@@ -7,6 +7,7 @@
 
 mod actions;
 mod build;
+#[cfg_attr(windows, path = "cancel_windows.rs")]
 mod cancel;
 mod evidence;
 mod explain;
@@ -120,9 +121,8 @@ pub struct Project {
 impl Project {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
-        let file = path
-            .canonicalize()
-            .with_context(|| format!("opening {}", path.display()))?;
+        let file =
+            inventory::canonicalize(path).with_context(|| format!("opening {}", path.display()))?;
         let root = file.parent().context("expected a project file")?.to_owned();
         let mut config: Config = toml::from_str(&fs::read_to_string(&file)?)?;
         ensure!(!config.project.trim().is_empty(), "empty project ID");
@@ -173,7 +173,7 @@ impl Project {
                 .is_dir(),
             "input root must be a real directory"
         );
-        self.root = directory.canonicalize()?;
+        self.root = inventory::canonicalize(directory)?;
         Ok(self)
     }
 
@@ -313,6 +313,7 @@ impl Product {
                 inventory::check_relative(path)?;
             }
             self.empty_files.sort();
+            #[cfg(unix)]
             Store::validate_empty_files(&self.empty_files)?;
         }
         if let Some(inputs) = &self.cargo_inputs {

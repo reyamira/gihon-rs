@@ -1,5 +1,7 @@
 //! End-to-end contract of `examples/mixed`: selective rebuilds and recovery.
 
+#![cfg(unix)]
+
 use std::{
     fs, io,
     path::Path,

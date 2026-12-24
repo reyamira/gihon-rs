@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 use std::{fs, os::unix::fs::symlink, path::Path, process::Command};
 
 use gihon::{Project, Store};

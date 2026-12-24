@@ -45,6 +45,7 @@ fn external(root: &Path, bytes: &str) -> (std::path::PathBuf, String) {
     (path, hex::encode(Sha256::digest(bytes)))
 }
 
+#[cfg(unix)]
 #[test]
 fn imported_bytes_are_recorded_recoverable_and_reused_without_a_producer() {
     let (dir, project) = fixture();
@@ -83,6 +84,7 @@ fn imported_bytes_are_recorded_recoverable_and_reused_without_a_producer() {
     assert!(!next.built.contains(&"compile".to_owned()));
 }
 
+#[cfg(unix)]
 #[test]
 fn imported_evidence_is_part_of_the_artifact_identity() {
     let (dir, project) = fixture();
@@ -111,6 +113,7 @@ fn a_wrong_digest_publishes_no_manifest() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn dependencies_must_be_reusable_and_only_the_closure_is_returned() {
     let (dir, project) = fixture();
@@ -206,6 +209,7 @@ fn cli_import_binds_the_complete_named_group() {
     assert!(!root.join("calls").exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn an_old_digest_does_not_prove_current_inputs() {
     let (dir, project) = fixture();

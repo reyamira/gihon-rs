@@ -1,0 +1,31 @@
+project = "native"
+
+[products.compile]
+requires = ["windows"]
+tracked = ["examples/mixed/native/src/main.rs"]
+outputs = ["native.exe"]
+toolchain = "rustc"
+tools = { rustc = ["rustc", "-vV"] }
+command = ["bash", "-ec", '''
+    scratch=$(mktemp -d)
+    trap 'rm -rf "$scratch"' EXIT
+    rustc --edition=2024 examples/mixed/native/src/main.rs -o "$scratch/native.exe"
+    cp "$scratch/native.exe" "$(cygpath -u "$GIHON_OUTPUT")/native.exe"
+''']
+target = "x86_64-pc-windows-msvc"
+
+[products.check]
+requires = ["windows"]
+dependencies = ["compile"]
+tracked = [".github/ci/check-windows.sh"]
+verify = { policy = "run-native", baseline = "hello-v1" }
+toolchain = "git-bash"
+target = "x86_64-pc-windows-msvc"
+command = ["bash", ".github/ci/check-windows.sh"]
+
+[products.unrelated]
+isolated = true
+generated = ["only-present-on-another-worker"]
+command = ["false"]
+toolchain = "unix"
+target = "linux"

@@ -1,0 +1,134 @@
+name: Native platforms
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  unix:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Keep metered runners limited to trusted branches of this repository.
+          - runner: ${{ github.repository == 'reyamira/gihon-rs' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && 'blacksmith-6vcpu-macos-15' || 'macos-15' }}
+            host: aarch64-apple-darwin
+          - runner: ubuntu-24.04-arm
+            host: aarch64-unknown-linux-gnu
+          - runner: ubuntu-24.04-arm
+            host: aarch64-unknown-linux-musl
+          - runner: ubuntu-24.04
+            host: x86_64-unknown-linux-musl
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Provide GNU tar and timeout on macOS
+        if: runner.os == 'macOS'
+        run: |
+          brew install coreutils gnu-tar
+          echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix gnu-tar)/libexec/gnubin" >> "$GITHUB_PATH"
+      - name: Exercise native macOS or glibc
+        if: ${{ !endsWith(matrix.host, '-musl') }}
+        run: bash .github/ci/unix.sh '${{ matrix.host }}'
+      - name: Exercise native Alpine musl
+        if: endsWith(matrix.host, '-musl')
+        run: |
+          docker run --rm --init -v "$PWD:/src:ro" -w /src -e CARGO_TARGET_DIR=/target \
+            rust:1.96.1-alpine3.23@sha256:14b9b5f47dcc6644d0f0c1b35a2c2c5d0124f67159aaee28a348627523459b55 \
+            sh -ec 'apk add --no-cache bash build-base coreutils git tar zip unzip; exec bash .github/ci/unix.sh "$1"' \
+            sh '${{ matrix.host }}'
+
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      digest: ${{ steps.schedule.outputs.digest }}
+      plan: ${{ steps.schedule.outputs.plan }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Schedule only the Windows closure on Linux
+        id: schedule
+        run: |
+          cargo run --locked -- --config .github/ci/windows.toml --input-root . \
+            schedule --product check --output plan.json > schedule.json
+          jq -er '"digest=" + .digest' schedule.json >> "$GITHUB_OUTPUT"
+          echo "plan=$(base64 -w0 plan.json)" >> "$GITHUB_OUTPUT"
+
+  windows:
+    needs: plan
+    runs-on: windows-2025
+    timeout-minutes: 15
+    outputs:
+      digest: ${{ steps.export.outputs.digest }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the native CLI and check recovery and failures
+        shell: bash
+        run: |
+          rustup toolchain install 1.96.0 --profile minimal
+          rustup override set 1.96.0
+          rustc -vV | grep -Fx 'host: x86_64-pc-windows-msvc'
+          cargo test --locked --lib --test native_verification --test windows_cancel --test cargo_scope --test import
+      - name: Compile and verify through Git Bash, then export
+        shell: bash
+        id: export
+        env:
+          PLAN: ${{ needs.plan.outputs.plan }}
+          PIN: ${{ needs.plan.outputs.digest }}
+        run: |
+          export PATH="/usr/bin:$PATH"
+          printf '%s' "$PLAN" | base64 -d > plan.json
+          cli=(target/debug/gihon.exe --store .gihon --config .github/ci/windows.toml --input-root .)
+          "${cli[@]}" schedule --product check --output windows.json > local.json
+          cmp plan.json windows.json
+          "${cli[@]}" run --plan plan.json --pin "$PIN" --product check --capability windows > result.json
+          "${cli[@]}" export --project native --manifest "$(jq -er .digest result.json)" \
+            --product check --output gihon.bundle > export.json
+          jq -er '"digest=" + .digest' export.json >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: windows-${{ github.run_id }}-${{ github.run_attempt }}
+          path: gihon.bundle
+          if-no-files-found: error
+          retention-days: 1
+
+  receive:
+    needs: [plan, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.windows.outputs.artifact }}
+          merge-multiple: true
+          path: incoming
+      - name: Verify the Windows receipt in a fresh Linux store
+        env:
+          PLAN: ${{ needs.plan.outputs.plan }}
+          PIN: ${{ needs.plan.outputs.digest }}
+          MANIFEST: ${{ needs.windows.outputs.digest }}
+        run: |
+          printf '%s' "$PLAN" | base64 -d > plan.json
+          cargo build --locked --bin gihon
+          cli=(target/debug/gihon --store .gihon --config .github/ci/windows.toml --input-root .)
+          "${cli[@]}" receive --project native --manifest "$MANIFEST" --product check --input incoming/gihon.bundle
+          "${cli[@]}" fan-in --plan plan.json --pin "$PIN" --manifest "$MANIFEST" > combined.json
+          jq -e '.manifest.artifacts.check.fingerprint.verify.platform == "windows-x86_64"' combined.json

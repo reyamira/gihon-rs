@@ -1,5 +1,7 @@
 //! CLI contract for product selection, bounded parallel builds and checkpoint resume.
 
+#![cfg(unix)]
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};

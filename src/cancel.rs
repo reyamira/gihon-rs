@@ -261,8 +261,21 @@ fn is_running(group: pid_t) -> bool {
     let mut members: [pid_t; 64] = [0; 64];
     let size = mem::size_of_val(&members) as c_int;
     // SAFETY: the kernel writes at most `size` bytes into `members`.
-    unsafe { libc::proc_listpgrppids(group, members.as_mut_ptr().cast(), size) };
-    members.iter().any(|&pid| pid != 0 && pid != group)
+    let count = unsafe { libc::proc_listpgrppids(group, members.as_mut_ptr().cast(), size) };
+    // Darwin lists zombies as group members. getpgid looks up live processes
+    // only. Unknown or truncated membership must not shorten the grace period.
+    if count < 0 || count as usize >= members.len() {
+        return true;
+    }
+    members[..count as usize].iter().any(|&pid| {
+        if pid == group {
+            return false;
+        }
+        // SAFETY: getpgid takes a process ID and has no memory effects.
+        let current = unsafe { libc::getpgid(pid) };
+        current == group
+            || (current == -1 && io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH))
+    })
 }
 
 /// Write end of the watcher's socket, until the first signal takes it.

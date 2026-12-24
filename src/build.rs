@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Instant;
 use std::{sync::mpsc, thread};
 
@@ -81,7 +81,7 @@ pub struct BuildOptions<'a> {
     pub fail_fast: bool,
     /// After a producer failure, run other branches and return an error at the end.
     pub keep_going: bool,
-    /// Optional caller cancellation. The CLI binds it to SIGHUP, SIGINT and SIGTERM.
+    /// Optional caller cancellation. The CLI binds it to signals or Windows console events.
     pub cancellation: Option<&'a crate::Cancellation>,
     /// Strict recovery: every recorded product must still match.
     pub resume: Option<&'a str>,
@@ -173,10 +173,10 @@ impl Project {
             !(options.fail_fast && options.keep_going),
             "fail-fast and keep-going are mutually exclusive"
         );
-        // Without a cancellation owner, library producers should share the
-        // caller's foreground group and receive its terminal signals directly.
-        let local =
-            (options.fail_fast && options.cancellation.is_none()).then(crate::Cancellation::new);
+        // Windows always needs a Job Object to contain producer descendants.
+        // On Unix an ordinary library build shares the caller's foreground group.
+        let local = ((cfg!(windows) || options.fail_fast) && options.cancellation.is_none())
+            .then(crate::Cancellation::new);
         let cancellation = options.cancellation.or(local.as_ref());
         let cancelled = || cancellation.is_some_and(crate::Cancellation::is_cancelled);
         ensure!(!cancelled(), "build cancelled");
@@ -415,22 +415,32 @@ impl Project {
         cancellation: Option<&crate::Cancellation>,
     ) -> Result<(Artifact, Option<u64>)> {
         let product = &self.products[name];
+        #[cfg(unix)]
         let tree = inputs
             .map(|files| {
                 self.store
                     .input_tree(&self.root, &self.name, name, files, &product.empty_files)
             })
             .transpose()?;
+        #[cfg(unix)]
         let cwd = tree
             .as_ref()
             .map_or(self.root.as_path(), |tree| tree.path());
+        #[cfg(windows)]
+        let cwd = {
+            ensure!(
+                inputs.is_none() && !product.isolated,
+                "isolated product {name} cannot run on Windows"
+            );
+            self.root.as_path()
+        };
         let scratch = tempfile::tempdir()?;
-        let dir = scratch.path().canonicalize()?;
+        let dir = inventory::canonicalize(scratch.path())?;
         let output = dir.join("output");
         if !product.outputs.is_empty() {
             std::fs::create_dir(&output)?;
         }
-        let mut command = Command::new(&product.command[0]);
+        let mut command = crate::tools::producer_command(cwd, &product.command[0])?;
         crate::tools::configure(&mut command, product);
         crate::evidence::configure(
             &mut command,
