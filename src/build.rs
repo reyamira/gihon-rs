@@ -174,17 +174,6 @@ impl Project {
     ) -> Result<crate::Plan> {
         self.validate_attempt(options, Some(runner))?;
         let prepared = self.prepare_attempt(options, Some(runner))?;
-        // Fingerprinting already prepared trees for products with probes.
-        // Only local builds without probes still need an isolation check.
-        #[cfg(unix)]
-        for (name, files) in prepared.trees {
-            let product = &self.products[&name];
-            if product.tools.is_empty() {
-                self.store
-                    .input_tree(&self.root, &self.name, &name, &files, &product.empty_files)
-                    .with_context(|| format!("preparing isolated inputs for {name}"))?;
-            }
-        }
         ensure!(
             !options
                 .cancellation
@@ -261,6 +250,20 @@ impl Project {
                     == expected,
                 "stale or unavailable checkpoint product"
             );
+        }
+        // Validate every assigned build before dispatching the first one.
+        // Probes already prepared their trees. Release each lock here: the
+        // producer must refresh and lock its own tree again when it starts.
+        #[cfg(unix)]
+        if runner.is_some() {
+            for (name, files) in &trees {
+                let product = &self.products[name];
+                if product.tools.is_empty() {
+                    self.store
+                        .input_tree(&self.root, &self.name, name, files, &product.empty_files)
+                        .with_context(|| format!("preparing isolated inputs for {name}"))?;
+                }
+            }
         }
         Ok(Prepared {
             plan,
