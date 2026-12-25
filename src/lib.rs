@@ -116,6 +116,7 @@ pub struct Project {
     order: Vec<String>,
     store: Store,
     commit: Option<String>,
+    local_reuse: bool,
 }
 
 impl Project {
@@ -145,6 +146,7 @@ impl Project {
         Ok(Self {
             store: Store::new(root.join(".gihon")),
             commit: None,
+            local_reuse: false,
             root,
             name: config.project,
             products: config.products,
@@ -182,6 +184,13 @@ impl Project {
         self
     }
 
+    /// Trust this store's own producer records for unpinned plans and builds.
+    /// Only enable this for a store whose writers you trust.
+    pub fn with_local_reuse(mut self) -> Self {
+        self.local_reuse = true;
+        self
+    }
+
     /// Limit all discovery and execution to these products and their prerequisites.
     pub fn selected(&self, names: &[String]) -> Result<Self> {
         ensure!(!names.is_empty(), "select at least one product");
@@ -199,6 +208,7 @@ impl Project {
         Ok(Self {
             root: self.root.clone(),
             commit: self.commit.clone(),
+            local_reuse: self.local_reuse,
             name: self.name.clone(),
             order: self
                 .order

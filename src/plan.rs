@@ -313,42 +313,45 @@ impl Manifest {
         ensure!(self.project == expected_project, "foreign project manifest");
         ensure!(!self.artifacts.is_empty(), "empty manifest");
         for (name, artifact) in &self.artifacts {
-            ensure!(crate::identifier(name), "invalid product name");
-            crate::store::check_digest(&artifact.digest)?;
-            crate::evidence::validate_metadata(artifact)
-                .with_context(|| format!("invalid evidence for {name}"))?;
-            if let Some(commit) = &artifact.fingerprint.commit {
-                crate::check_commit(commit)?;
-                ensure!(!artifact.imported, "imported commit provenance for {name}");
-            }
-            if let Some(recipe) = &artifact.fingerprint.recipe {
-                crate::store::check_digest(recipe)?;
-            }
-            let deps = self.dependency_keys(artifact)?;
-            let key = artifact.fingerprint.key(&self.project, name, &deps)?;
-            ensure!(artifact.key == key, "invalid input key for {name}");
-            if !artifact.outputs.is_empty() {
-                crate::store::validate_outputs(
-                    &artifact.outputs.keys().cloned().collect::<Vec<_>>(),
-                )?;
-                for value in artifact.outputs.values() {
-                    crate::store::check_digest(value)?;
-                }
-                ensure!(
-                    identity(&artifact.outputs)? == artifact.digest,
-                    "invalid group digest for {name}"
-                );
-            }
-            let id = artifact_id(
-                &key,
-                &artifact.dependencies,
-                &artifact.digest,
-                artifact.imported,
-                artifact.key_verified,
-                !artifact.outputs.is_empty(),
-            )?;
-            ensure!(artifact.id == id, "invalid artifact ID for {name}");
+            self.validate_entry(name, artifact)?;
         }
+        Ok(())
+    }
+
+    fn validate_entry(&self, name: &str, artifact: &Artifact) -> Result<()> {
+        ensure!(crate::identifier(name), "invalid product name");
+        crate::store::check_digest(&artifact.digest)?;
+        crate::evidence::validate_metadata(artifact)
+            .with_context(|| format!("invalid evidence for {name}"))?;
+        if let Some(commit) = &artifact.fingerprint.commit {
+            crate::check_commit(commit)?;
+            ensure!(!artifact.imported, "imported commit provenance for {name}");
+        }
+        if let Some(recipe) = &artifact.fingerprint.recipe {
+            crate::store::check_digest(recipe)?;
+        }
+        let deps = self.dependency_keys(artifact)?;
+        let key = artifact.fingerprint.key(&self.project, name, &deps)?;
+        ensure!(artifact.key == key, "invalid input key for {name}");
+        if !artifact.outputs.is_empty() {
+            crate::store::validate_outputs(&artifact.outputs.keys().cloned().collect::<Vec<_>>())?;
+            for value in artifact.outputs.values() {
+                crate::store::check_digest(value)?;
+            }
+            ensure!(
+                identity(&artifact.outputs)? == artifact.digest,
+                "invalid group digest for {name}"
+            );
+        }
+        let id = artifact_id(
+            &key,
+            &artifact.dependencies,
+            &artifact.digest,
+            artifact.imported,
+            artifact.key_verified,
+            !artifact.outputs.is_empty(),
+        )?;
+        ensure!(artifact.id == id, "invalid artifact ID for {name}");
         Ok(())
     }
 }
@@ -394,6 +397,16 @@ impl Project {
         runner: Option<&crate::runner::Assignment<'_>>,
         mut observe: impl FnMut(&str, Vec<Input>),
     ) -> Result<(Plan, Option<Manifest>)> {
+        // Assemble one base incrementally. Only a producer's own record can
+        // supply its artifact, never a dependency bundled with another result.
+        let local = self.local_reuse && runner.is_none() && bases.is_empty();
+        if local {
+            bases.push(Manifest {
+                schema: SCHEMA,
+                project: self.name.clone(),
+                artifacts: BTreeMap::new(),
+            });
+        }
         // Only the public inventory report needs the list of omitted paths.
         let mut products: BTreeMap<String, Decision> = BTreeMap::new();
         // The base that holds each product's prior artifact.
@@ -424,6 +437,16 @@ impl Project {
                 .map(|dep| (dep.clone(), products[dep].key.clone()))
                 .collect();
             let key = fingerprint.key(&self.name, name, &dependencies)?;
+            if local
+                && let Some(old) = self.store.local_artifact(&key)?
+                && old
+                    .dependencies
+                    .iter()
+                    .all(|(dep, id)| bases[0].artifacts.get(dep).is_some_and(|a| a.id == *id))
+            {
+                bases[0].validate_entry(name, &old)?;
+                bases[0].artifacts.insert(name.clone(), old);
+            }
             // Base index, affected and reasons. No reasons means reusable,
             // which ranks before an unchanged key, then the fewest changes.
             let mut best: Option<(usize, bool, Vec<Reason>)> = None;

@@ -107,7 +107,7 @@ struct Prepared {
 }
 
 impl Project {
-    /// Run trusted local producers. With no trusted base, build from scratch.
+    /// Run local producers. Without a base, reuse requires [`Project::with_local_reuse`].
     pub fn build(&self, base: Option<&str>) -> Result<Build> {
         let pin = base.map(str::to_owned);
         self.build_with(
@@ -428,6 +428,11 @@ impl Project {
                 let saved = result.and_then(|(artifact, producer_ns)| {
                     if let Some(products) = &mut reports {
                         products.get_mut(name).unwrap().producer_ns = producer_ns;
+                    }
+                    // Record only this producer, never the reused part of a checkpoint.
+                    // Commit it before reporting progress or starting dependents.
+                    if runner.is_none() {
+                        self.store.remember(&artifact)?;
                     }
                     manifest.artifacts.insert(name.clone(), artifact);
                     let digest = self.store.save_checkpoint(&manifest)?;

@@ -247,6 +247,40 @@ impl Store {
         Ok((digest, outputs))
     }
 
+    /// One atomic record per input key. Unlike a manifest, it cannot confer
+    /// local provenance on another product or on an external prerequisite.
+    pub(crate) fn remember(&self, artifact: &Artifact) -> Result<()> {
+        let dir = self.directory("local")?;
+        let mut file = NamedTempFile::new_in(&dir)?;
+        file.write_all(&serde_json::to_vec(artifact)?)?;
+        file.as_file().sync_all()?;
+        file.persist(dir.join(&artifact.key))?;
+        sync_dir(&dir)
+    }
+
+    pub(crate) fn local_artifact(&self, key: &str) -> Result<Option<Artifact>> {
+        let dir = self.root.join("local");
+        #[cfg(windows)]
+        windows::check_path(&dir)?;
+        match dir.symlink_metadata() {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            metadata => ensure!(real_dir(&metadata?), "unsafe local history directory"),
+        }
+        let path = dir.join(key);
+        if let Err(e) = path.symlink_metadata() {
+            if e.kind() == ErrorKind::NotFound {
+                return Ok(None);
+            }
+            return Err(e.into());
+        }
+        let artifact: Artifact = serde_json::from_reader(io::BufReader::new(regular(&path)?))?;
+        ensure!(
+            !artifact.imported && artifact.key == key,
+            "invalid local record"
+        );
+        Ok(Some(artifact))
+    }
+
     pub(crate) fn save_manifest(&self, manifest: &Manifest) -> Result<String> {
         self.write_manifest("manifests", manifest)
     }

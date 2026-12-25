@@ -41,6 +41,23 @@ printf '\n// Wrapper fix\n' >> swift/Sources/App/main.swift
 
 The second build runs only `swift`. Recovery writes the **original** archive without running any producer. The temporary directory contains the example, build products and local store.
 
+## Reuse local builds
+
+Use `gihon plan --local` to preview reuse. Run `gihon build --local` to build only missing or changed products.
+Add `--product NAME` to select a product and its dependencies.
+
+Each `build` records its own completed producers in the store, even without `--local`.
+After failure or interruption, repeat `build --local` without a pin or log.
+Gihon looks up each input key, checks the exact dependency artifacts and verifies the output bytes.
+Returning to earlier inputs can reuse an older result. A missing object requires a rebuild. Corrupt objects stop the build.
+
+Use `--local` only if you trust the store and everyone who can write to it.
+Imports, received bundles and reused products do not create local records.
+Stores from older versions need one local build first.
+Without `--local`, an unpinned build still starts from scratch.
+Use `--base` or `--resume` instead of `--local` for caller-pinned reuse.
+The library opt-in is `Project::with_local_reuse()`.
+
 ## Declare the boundary
 
 - `tracked` selects Git-indexed files or directories. `generated` names files that must already exist. `dependencies` supplies product outputs through `GIHON_DEP_<name>`.

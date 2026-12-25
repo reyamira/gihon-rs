@@ -166,6 +166,9 @@ enum Operation {
     /// Explain affected products and local reuse without running producers.
     /// Tool probes can refresh isolated input trees, including for reuse.
     Plan {
+        /// Trust earlier local producers in this store, including partial builds.
+        #[arg(long, conflicts_with = "base")]
+        local: bool,
         /// Include actionable explanations and dependency changes.
         #[arg(long)]
         explain: bool,
@@ -180,6 +183,9 @@ enum Operation {
     },
     /// Run declared local producers and record a successful manifest.
     Build {
+        /// Trust earlier local producers in this store, including partial builds.
+        #[arg(long, conflicts_with_all = ["base", "resume"])]
+        local: bool,
         /// Include measured durations and reuse decisions outside the manifest.
         #[arg(long)]
         diagnostics: bool,
@@ -334,12 +340,16 @@ fn main() -> Result<()> {
         },
         Operation::Inventory { products } => print_json(checkout(&products)?.inventory()?),
         Operation::Plan {
+            local,
             base,
             products,
             explain,
             prior_inventory,
         } => {
-            let project = checkout(&products)?;
+            let mut project = checkout(&products)?;
+            if local {
+                project = project.with_local_reuse();
+            }
             if explain {
                 let prior = prior_inventory
                     .map(|path| -> Result<_> { Ok(serde_json::from_slice(&std::fs::read(path)?)?) })
@@ -350,10 +360,14 @@ fn main() -> Result<()> {
             }
         }
         Operation::Build {
+            local,
             diagnostics,
             execution,
         } => {
-            let project = checkout(&execution.products)?;
+            let mut project = checkout(&execution.products)?;
+            if local {
+                project = project.with_local_reuse();
+            }
             execution.execute(project, diagnostics, None)
         }
         Operation::Schedule {

@@ -128,6 +128,7 @@ fn cleanup_lock(root: &Path) -> Result<Option<File>> {
             "objects",
             "manifests",
             "checkpoints",
+            "local",
             "trees",
             windows::LOCK,
         ]
@@ -209,8 +210,8 @@ impl Store {
                 ensure!(entry.file_type()?.is_file(), "unsafe store lock");
                 continue;
             }
-            if name == "trees" {
-                ensure!(entry.file_type()?.is_dir(), "unsafe input tree directory");
+            if name == "trees" || name == "local" {
+                ensure!(entry.file_type()?.is_dir(), "unsafe store subdirectory");
                 continue;
             }
             if name != "objects" && name != "manifests" && name != "checkpoints" {

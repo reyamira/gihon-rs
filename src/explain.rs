@@ -154,7 +154,10 @@ impl Project {
         let mut explanations = BTreeMap::new();
         for (name, decision) in &plan.products {
             let mut changed_dependencies = BTreeSet::new();
-            if let Some(manifest) = &base
+            // Local records match the exact input key or are absent. Only
+            // explicit bases can supply a prior set of dependency keys.
+            if !keys.is_empty()
+                && let Some(manifest) = &base
                 && let Some(old) = manifest.artifacts.get(name)
             {
                 for dep in old.dependencies.keys().chain(decision.dependencies.keys()) {

@@ -36,7 +36,9 @@ impl Project {
         base: Option<&str>,
     ) -> Result<Build> {
         let _guard = self.store.writer_guard()?;
-        let selected = self.selected(&[product.to_owned()])?;
+        let mut selected = self.selected(&[product.to_owned()])?;
+        // Import dependencies always need explicit caller evidence.
+        selected.local_reuse = false;
         let declared = &selected.products[product];
         ensure!(
             declared.verify.is_none() && !declared.commit_bound,
