@@ -74,6 +74,32 @@ Isolation requires Linux `openat2` support or macOS. It changes the product key.
 
 For paths that must exist but have no source content, set `empty_files = ["unused/src/lib.rs"]` on an isolated product. Gihon creates empty, non-executable files only inside the owned tree. It does not read these paths from the checkout. Use distinct relative paths that do not overlap declared inputs or each other. The sorted names affect the command key, not the source inventory.
 
+## Share product settings and tracked files
+
+```toml
+project = "sdk"
+
+[defaults]
+toolchain = "pinned"
+target = "x86_64-unknown-linux-gnu"
+isolated = true
+environment = ["TOOL_IMAGE"]
+tools = { cc = ["cc", "--version"] }
+
+[files]
+native = ["src", "include"]
+
+[products.library]
+tracked_groups = ["native"]
+tracked = ["scripts/build.sh"]
+command = ["sh", "scripts/build.sh"]
+```
+
+Products override `toolchain`, `target` and `isolated` individually.
+Gihon combines environment names and merges tools by name. A product's command wins for the same tool.
+Each product adds the paths from `tracked_groups` to its own `tracked` list, in group order, skipping repeated paths.
+Only the resolved declaration counts for identity. Moving values into defaults or a named group does not itself change a product key.
+
 ## Tool identity and diagnostics
 
 To track installed tools and specific build settings, add these fields to a product:

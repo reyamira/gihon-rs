@@ -9,6 +9,7 @@ mod actions;
 mod build;
 #[cfg_attr(windows, path = "cancel_windows.rs")]
 mod cancel;
+mod config;
 mod evidence;
 mod explain;
 mod import;
@@ -45,13 +46,6 @@ fn digest(bytes: &[u8]) -> String {
 
 fn identity(value: impl Serialize) -> Result<String> {
     Ok(digest(&serde_json::to_vec(&value)?))
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Config {
-    project: String,
-    products: BTreeMap<String, Product>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -125,7 +119,7 @@ impl Project {
         let file =
             inventory::canonicalize(path).with_context(|| format!("opening {}", path.display()))?;
         let root = file.parent().context("expected a project file")?.to_owned();
-        let mut config: Config = toml::from_str(&fs::read_to_string(&file)?)?;
+        let mut config = config::parse(&fs::read_to_string(&file)?)?;
         ensure!(!config.project.trim().is_empty(), "empty project ID");
         ensure!(!config.products.is_empty(), "no products declared");
         for (name, product) in &mut config.products {
