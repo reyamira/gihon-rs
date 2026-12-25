@@ -438,11 +438,18 @@ impl Project {
                 .collect();
             let key = fingerprint.key(&self.name, name, &dependencies)?;
             if local
-                && let Some(old) = self.store.local_artifact(&key)?
-                && old
+                && product
                     .dependencies
                     .iter()
-                    .all(|(dep, id)| bases[0].artifacts.get(dep).is_some_and(|a| a.id == *id))
+                    .all(|dep| products[dep].action == Action::Reuse)
+                && let Some(old) = self.store.local_artifact(
+                    &key,
+                    &product
+                        .dependencies
+                        .iter()
+                        .map(|dep| (dep, &bases[0].artifacts[dep].id))
+                        .collect(),
+                )?
             {
                 bases[0].validate_entry(name, &old)?;
                 bases[0].artifacts.insert(name.clone(), old);

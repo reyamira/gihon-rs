@@ -211,3 +211,28 @@ fn received_imported_and_base_products_never_become_local_history() {
         assert_actions(&plan, "build", "build");
     }
 }
+
+#[test]
+fn a_verified_import_does_not_displace_a_local_consumers_history() {
+    let machine = Machine::new();
+    let project = gihon::Project::open(machine.path("Gihon.toml"))
+        .unwrap()
+        .with_local_reuse();
+    let original = project.build(None).unwrap();
+    let lib = &original.manifest.artifacts["lib"];
+    let imported = project
+        .import_with_key(
+            "lib",
+            &machine.path("lib.in"),
+            &lib.digest,
+            Some(&lib.key),
+            &Default::default(),
+            None,
+        )
+        .unwrap();
+    let based = project.build(Some(&imported.digest)).unwrap();
+    assert_eq!(based.built, ["app"]);
+    let retry = project.build(None).unwrap();
+    assert!(retry.built.is_empty());
+    assert_eq!(retry.digest, original.digest);
+}

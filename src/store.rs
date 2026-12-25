@@ -247,18 +247,22 @@ impl Store {
         Ok((digest, outputs))
     }
 
-    /// One atomic record per input key. Unlike a manifest, it cannot confer
-    /// local provenance on another product or on an external prerequisite.
+    /// Key consumers by the exact dependencies they used. An explicit base
+    /// can supply different bytes or an import for the same input key.
     pub(crate) fn remember(&self, artifact: &Artifact) -> Result<()> {
         let dir = self.directory("local")?;
         let mut file = NamedTempFile::new_in(&dir)?;
         file.write_all(&serde_json::to_vec(artifact)?)?;
         file.as_file().sync_all()?;
-        file.persist(dir.join(&artifact.key))?;
+        file.persist(dir.join(identity((&artifact.key, &artifact.dependencies))?))?;
         sync_dir(&dir)
     }
 
-    pub(crate) fn local_artifact(&self, key: &str) -> Result<Option<Artifact>> {
+    pub(crate) fn local_artifact(
+        &self,
+        key: &str,
+        dependencies: &BTreeMap<&String, &String>,
+    ) -> Result<Option<Artifact>> {
         let dir = self.root.join("local");
         #[cfg(windows)]
         windows::check_path(&dir)?;
@@ -266,7 +270,7 @@ impl Store {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
             metadata => ensure!(real_dir(&metadata?), "unsafe local history directory"),
         }
-        let path = dir.join(key);
+        let path = dir.join(identity((key, dependencies))?);
         if let Err(e) = path.symlink_metadata() {
             if e.kind() == ErrorKind::NotFound {
                 return Ok(None);
