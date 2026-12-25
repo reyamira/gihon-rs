@@ -100,6 +100,25 @@ Gihon combines environment names and merges tools by name. A product's command w
 Each product adds the paths from `tracked_groups` to its own `tracked` list, in group order, skipping repeated paths.
 Only the resolved declaration counts for identity. Moving values into defaults or a named group does not itself change a product key.
 
+## Write named products to a directory
+
+For a single-file product, add a `filename` to its declaration:
+
+```toml
+environment = ["VERSION"]
+filename = "terminal-engine-c-${VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+```
+
+Run `VERSION=2.1.0 gihon build --local --product c --product python --output dist`.
+Gihon creates `dist` only after every requested file passes verification. It never replaces an existing path.
+The parent directory must exist. Producers still write to `GIHON_OUTPUT`.
+
+Each requested product needs a `filename`. Implicit dependencies do not. Without `--product`, Gihon requests every product.
+Use flat, distinct names with ASCII letters, digits, dots, underscores or hyphens.
+Declare each `${VARIABLE}` in `environment` and set it before the build.
+Gihon checks names and variables before running any producer.
+Changing a filename alone reuses matching bytes. Changing a declared environment value changes the product key.
+
 ## Tool identity and diagnostics
 
 To track installed tools and specific build settings, add these fields to a product:

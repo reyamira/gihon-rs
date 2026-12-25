@@ -100,9 +100,14 @@ impl Execution {
         self,
         project: Project,
         diagnostics: bool,
+        output: Option<PathBuf>,
         runner: Option<(ExecutionPlan, Vec<String>)>,
     ) -> Result<()> {
         let cancellation = gihon::Cancellation::for_signals()?;
+        let delivery = output
+            .as_deref()
+            .map(|path| project.prepare_delivery(&self.products, path))
+            .transpose()?;
         let options = self.options(&cancellation);
         let mut log = self
             .checkpoint_log
@@ -120,9 +125,17 @@ impl Execution {
         if let Some((plan, labels)) = runner {
             print_json(project.run(&plan, &self.products, &labels, options, record)?)
         } else if diagnostics {
-            print_json(project.build_diagnosed(options, record)?)
+            let result = project.build_diagnosed(options, record)?;
+            if let Some(delivery) = delivery {
+                delivery.write(&result.build.digest)?;
+            }
+            print_json(result)
         } else {
-            print_json(project.build_with(options, record)?)
+            let result = project.build_with(options, record)?;
+            if let Some(delivery) = delivery {
+                delivery.write(&result.digest)?;
+            }
+            print_json(result)
         }
     }
 }
@@ -186,6 +199,9 @@ enum Operation {
         /// Trust earlier local producers in this store, including partial builds.
         #[arg(long, conflicts_with_all = ["base", "resume"])]
         local: bool,
+        /// Write the requested single-file products by filename into a new directory.
+        #[arg(long)]
+        output: Option<PathBuf>,
         /// Include measured durations and reuse decisions outside the manifest.
         #[arg(long)]
         diagnostics: bool,
@@ -361,6 +377,7 @@ fn main() -> Result<()> {
         }
         Operation::Build {
             local,
+            output,
             diagnostics,
             execution,
         } => {
@@ -368,7 +385,7 @@ fn main() -> Result<()> {
             if local {
                 project = project.with_local_reuse();
             }
-            execution.execute(project, diagnostics, None)
+            execution.execute(project, diagnostics, output, None)
         }
         Operation::Schedule {
             products,
@@ -400,7 +417,7 @@ fn main() -> Result<()> {
                     execution.options(&cancellation),
                 )?)
             } else {
-                execution.execute(project, true, Some((plan, capabilities)))
+                execution.execute(project, true, None, Some((plan, capabilities)))
             }
         }
         Operation::FanIn {

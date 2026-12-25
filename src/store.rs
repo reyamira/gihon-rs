@@ -11,6 +11,7 @@ use tempfile::{NamedTempFile, TempDir};
 
 use crate::{Artifact, Manifest, digest, identity};
 
+mod delivery;
 mod maintenance;
 mod scratch;
 mod transport;
@@ -19,6 +20,7 @@ mod trees;
 #[cfg(windows)]
 mod windows;
 
+pub use delivery::Delivery;
 pub use maintenance::Usage;
 pub use transport::Transfer;
 #[cfg(windows)]
@@ -376,16 +378,28 @@ impl Store {
             self.copy_object(&artifact.digest, &mut file)?;
             file.as_file().sync_all()?;
             file.persist_noclobber(output).with_context(creating)?;
+            sync_dir(parent)
         } else {
-            let staging = tempfile::tempdir_in(parent)?;
-            for (name, member) in &artifact.outputs {
-                let mut file = File::create_new(staging.path().join(name))?;
-                self.copy_object(member, &mut file)?;
-                file.sync_all()?;
-            }
-            sync_dir(staging.path())?;
-            publish_dir(staging, output)?;
+            self.extract_files(&artifact.outputs, output)
         }
+    }
+
+    /// Names have already passed `validate_outputs`. Verify each stream as
+    /// it is written, then make all files visible with one no-replace rename.
+    fn extract_files<'a>(
+        &self,
+        files: impl IntoIterator<Item = (&'a String, &'a String)>,
+        output: &Path,
+    ) -> Result<()> {
+        let parent = parent_of(output);
+        let staging = tempfile::tempdir_in(parent)?;
+        for (name, member) in files {
+            let mut file = File::create_new(staging.path().join(name))?;
+            self.copy_object(member, &mut file)?;
+            file.sync_all()?;
+        }
+        sync_dir(staging.path())?;
+        publish_dir(staging, output)?;
         sync_dir(parent)
     }
 

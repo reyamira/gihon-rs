@@ -36,7 +36,7 @@ pub use explain::{ExplainedPlan, Explanation, FileChanges};
 pub use inventory::{Input, Source};
 pub use plan::{Action, Artifact, Decision, Fingerprint, Manifest, Plan, Reason};
 pub use portable::{ExecutionPlan, PlannedCheck, PlannedProduct};
-pub use store::{Store, Transfer, Usage};
+pub use store::{Delivery, Store, Transfer, Usage};
 
 const SCHEMA: u32 = 1;
 
@@ -54,6 +54,9 @@ struct Product {
     /// Local scheduling hint, not a build input or portable recipe change.
     #[serde(default, skip_serializing)]
     priority: i32,
+    /// Delivery metadata only. Renaming a file does not change its producer.
+    #[serde(skip_serializing)]
+    filename: Option<String>,
     verify: Option<Verification>,
     #[serde(default)]
     commit_bound: bool,
